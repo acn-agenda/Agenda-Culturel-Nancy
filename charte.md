@@ -19,5 +19,5 @@ L’ACN défend les valeurs suivantes :
 
 L’ACN se réserve le droit de modérer les proposition de publications à l’agenda sur base de la présente charte.
  
-L’ACN n’est aucunement responsable de l’organisation et de la tenue des évènements qui sont répertoriés dans son Agenda ou mentionné dans les groupes de discussion, il en est uniquement le relai. L’éventuelle implication de certains membres de l’équipe de modération de l’ACN dans l’organisation d’évènements n’engage pas l’ACN. En tout état de cause, l’ACN s’entend comme une organisation indépendante et par conséquent, refuse toute affiliation commerciale et partisane. 
+L’ACN n’est aucunement responsable de l’organisation et de la tenue des évènements qui sont répertoriés dans son Agenda, il en est uniquement le relai. L’éventuelle implication de certains membres de l’équipe de modération de l’ACN dans l’organisation d’évènements n’engage pas l’ACN. En tout état de cause, l’ACN s’entend comme une organisation indépendante et par conséquent, refuse toute affiliation commerciale et partisane. 
 
