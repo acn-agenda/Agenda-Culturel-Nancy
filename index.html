@@ -80,7 +80,7 @@ dialog::backdrop{background:rgba(30,20,15,.55)}
 .foot button{margin:0 4px;background:none;border:0;padding:6px;color:inherit;font:inherit;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
 .foot button:hover{color:var(--text)}
 .foot button:focus-visible{outline:3px solid var(--accent);outline-offset:2px;border-radius:4px}
-#dlg-charte{max-height:calc(100% - 32px);overflow:auto}
+#dlg-charte,#dlg-mentions{max-height:calc(100% - 32px);overflow:auto}
 .charte{margin:0 0 20px}
 .charte h3{font-family:var(--serif);font-size:1.25rem;margin:22px 0 8px}
 .charte h4{font-family:var(--serif);font-size:1.1rem;margin:18px 0 6px}
@@ -113,6 +113,8 @@ dialog::backdrop{background:rgba(30,20,15,.55)}
   <footer class="foot">
     <button type="button" id="btn-charte">Charte du site</button>
     <span aria-hidden="true">·</span>
+    <button type="button" id="btn-mentions">Mentions légales</button>
+    <span aria-hidden="true">·</span>
     <button type="button" id="btn-contact">Nous contacter</button>
   </footer>
 </div>
@@ -135,6 +137,7 @@ dialog::backdrop{background:rgba(30,20,15,.55)}
     <p class="desc" id="m-desc"></p>
     <div class="actions">
       <a class="btn" id="m-lien" href="#" target="_blank" rel="noopener noreferrer" hidden>Voir l'événement ↗</a>
+      <button class="btn secondary" id="m-ics" type="button">Ajouter à mon agenda</button>
       <button class="btn secondary" id="m-close" type="button">Fermer</button>
     </div>
   </div>
@@ -150,6 +153,23 @@ dialog::backdrop{background:rgba(30,20,15,.55)}
   </div>
 </dialog>
 
+<dialog id="dlg-mentions">
+  <div class="modal">
+    <h2>Mentions légales</h2>
+    <div class="charte" id="mentions-texte">Chargement…</div>
+    <div class="actions">
+      <button class="btn secondary" id="mentions-close" type="button">Fermer</button>
+    </div>
+  </div>
+</dialog>
+
+<script>
+// Filet de sécurité : si le code principal contient une erreur (par exemple après une modification de CONFIG), elle s'affiche au lieu de laisser « Chargement… »
+window.addEventListener("error",function(ev){
+  var s=document.getElementById("status");
+  if(s&&/Chargement/.test(s.textContent)) s.textContent="Erreur dans la page : "+(ev.message||"inconnue")+(ev.lineno?" (ligne "+ev.lineno+")":"")+". Vérifiez le bloc CONFIG : guillemets et virgules.";
+});
+</script>
 <script>
 /* ============ CONFIGURATION (à modifier) ============ */
 const CONFIG = {
@@ -161,6 +181,8 @@ const CONFIG = {
   FORM_URL: "https://docs.google.com/forms/d/e/1FAIpQLSce-ycyaAGTHZx2LrHb62ahLdgCeifgEfA0uT5-OsYsfVIogg/viewform?usp=dialog",
   // Fichier texte de la charte (format Markdown), placé à côté de index.html
   CHARTE_URL: "charte.md",
+  // Fichier texte des mentions légales (format Markdown), placé à côté de index.html
+  MENTIONS_URL: "mentions.md",
   // Adresse de contact, découpée pour limiter la collecte par les robots à spam
   CONTACT_NOM: "agenda-culturel-nancy",
   CONTACT_DOMAINE: "proton.me"
@@ -328,7 +350,73 @@ function render(){
   }
 }
 
+// ---------- Ajout au calendrier : fichier .ics (iCalendar, lu par Google Agenda, Apple, Outlook, Thunderbird…) ----------
+const TZ="Europe/Paris";
+const p2=n=>String(n).padStart(2,"0");
+function decalageParis(ts){                       // écart (ms) entre l'heure de Paris et l'UTC à cet instant
+  const f=new Intl.DateTimeFormat("en-GB",{timeZone:TZ,hourCycle:"h23",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit"});
+  const o={}; for(const x of f.formatToParts(new Date(ts))) o[x.type]=+x.value;
+  return Date.UTC(o.year,o.month-1,o.day,o.hour,o.minute,o.second)-Math.floor(ts/1000)*1000;
+}
+function parisVersUtc(y,mo,d,hh,mm){             // heure « murale » de Paris -> instant UTC
+  const naif=Date.UTC(y,mo,d,hh,mm);
+  let ts=naif-decalageParis(naif);
+  ts=naif-decalageParis(ts);                       // 2e passage : change d'heure d'été/hiver
+  return ts;
+}
+const icsDate=ts=>{ const u=new Date(ts); return u.getUTCFullYear()+p2(u.getUTCMonth()+1)+p2(u.getUTCDate())+"T"+p2(u.getUTCHours())+p2(u.getUTCMinutes())+p2(u.getUTCSeconds())+"Z"; };
+const icsJour=(y,mo,d)=>{ const u=new Date(Date.UTC(y,mo,d)); return u.getUTCFullYear()+p2(u.getUTCMonth()+1)+p2(u.getUTCDate()); };
+const icsTexte=s=>String(s||"").replace(/\\/g,"\\\\").replace(/;/g,"\\;").replace(/,/g,"\\,").replace(/\r?\n/g,"\\n");
+function plier(ligne){                            // lignes de 75 octets maximum (RFC 5545)
+  const enc=new TextEncoder(); let out="", cur="", n=0, max=75;
+  for(const ch of ligne){
+    const b=enc.encode(ch).length;
+    if(n+b>max){ out+=cur+"\r\n "; cur=""; n=0; max=74; }
+    cur+=ch; n+=b;
+  }
+  return out+cur;
+}
+function hachage(s){ let h=5381; for(const c of s) h=((h*33)^c.codePointAt(0))>>>0; return h.toString(16); }
+function fabriquerIcs(e){
+  const y=e.date.getFullYear(), mo=e.date.getMonth(), d=e.date.getDate();
+  const L=["BEGIN:VCALENDAR","VERSION:2.0","PRODID:-//Agenda Culturel Nancy//FR","CALSCALE:GREGORIAN","METHOD:PUBLISH","BEGIN:VEVENT"];
+  L.push("UID:"+hachage(e.titre+"|"+y+"-"+mo+"-"+d+"|"+(e.heure||""))+"@agenda-culturel-nancy");
+  L.push("DTSTAMP:"+icsDate(Date.now()));
+  if(e.heure){
+    const [h1,m1]=e.heure.split(":").map(Number);
+    const debut=parisVersUtc(y,mo,d,h1,m1);
+    let fin;
+    if(e.heureFin){
+      const [h2,m2]=e.heureFin.split(":").map(Number);
+      fin=parisVersUtc(y,mo,d,h2,m2);
+      if(fin<=debut) fin=parisVersUtc(y,mo,d+1,h2,m2);   // se termine après minuit
+    } else fin=debut+2*3600000;                           // durée par défaut : 2 h
+    L.push("DTSTART:"+icsDate(debut),"DTEND:"+icsDate(fin));
+  } else {
+    L.push("DTSTART;VALUE=DATE:"+icsJour(y,mo,d),"DTEND;VALUE=DATE:"+icsJour(y,mo,d+1));   // sans heure : toute la journée
+  }
+  L.push("SUMMARY:"+icsTexte(e.titre));
+  const lieu=[e.lieu,e.adresse].filter(Boolean).join(", ");
+  if(lieu) L.push("LOCATION:"+icsTexte(lieu));
+  const desc=[e.description,e.lien?"Plus d'infos : "+e.lien:""].filter(Boolean).join("\n\n");
+  if(desc) L.push("DESCRIPTION:"+icsTexte(desc));
+  if(e.lien) L.push("URL:"+e.lien);
+  L.push("END:VEVENT","END:VCALENDAR");
+  return L.map(plier).join("\r\n")+"\r\n";
+}
+function telechargerIcs(e){
+  const blob=new Blob([fabriquerIcs(e)],{type:"text/calendar;charset=utf-8"});
+  const nom=(norm(e.titre).replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"").slice(0,40)||"evenement")+".ics";
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(blob); a.download=nom;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),4000);
+}
+let EVENEMENT_OUVERT=null;
+$("m-ics").addEventListener("click",()=>{ if(EVENEMENT_OUVERT) telechargerIcs(EVENEMENT_OUVERT); });
+
 function openEvent(e){
+  EVENEMENT_OUVERT=e;
   const tg=$("m-tag");
   if(e.type){ tg.textContent=e.type; tg.className="tag "+tagClass(e.type); tg.hidden=false; } else tg.hidden=true;
   $("m-titre").textContent=e.titre;
@@ -384,26 +472,34 @@ function markdown(src){
   flushP(); flushL();
   return out.join("\n");
 }
-let charteChargee=false;
-async function ouvrirCharte(){
-  $("dlg-charte").showModal();
-  if(charteChargee) return;
+// Charge un fichier Markdown dans une fenêtre (une seule fois)
+const DOCS={
+  charte:{dlg:"dlg-charte",box:"charte-texte",url:()=>CONFIG.CHARTE_URL,nom:"La charte",ok:false},
+  mentions:{dlg:"dlg-mentions",box:"mentions-texte",url:()=>CONFIG.MENTIONS_URL,nom:"Les mentions légales",ok:false}
+};
+async function ouvrirDoc(cle){
+  const d=DOCS[cle];
+  $(d.dlg).showModal();
+  if(d.ok) return;
   try{
-    const res=await fetch(CONFIG.CHARTE_URL,{cache:"no-cache"});
+    const res=await fetch(d.url(),{cache:"no-cache"});
     if(!res.ok) throw new Error("HTTP "+res.status);
-    $("charte-texte").innerHTML=markdown(await res.text());
-    charteChargee=true;
+    $(d.box).innerHTML=markdown(await res.text());
+    d.ok=true;
   }catch(err){
-    $("charte-texte").textContent="La charte n'a pas pu être chargée pour le moment.";
+    $(d.box).textContent=d.nom+" n'a pas pu être chargé"+(d.nom.startsWith("La")?"e":"s")+" pour le moment.";
   }
 }
-$("btn-charte").addEventListener("click",ouvrirCharte);
+$("btn-charte").addEventListener("click",()=>ouvrirDoc("charte"));
+$("btn-mentions").addEventListener("click",()=>ouvrirDoc("mentions"));
 // ---------- Contact : l'adresse n'apparaît jamais en clair dans le code ----------
 $("btn-contact").addEventListener("click",()=>{
   window.location.href="mail"+"to:"+CONFIG.CONTACT_NOM+"@"+CONFIG.CONTACT_DOMAINE+"?subject="+encodeURIComponent("Contact — Agenda Culturel Nancy");
 });
 $("charte-close").addEventListener("click",()=>$("dlg-charte").close());
 $("dlg-charte").addEventListener("click",ev=>{ if(ev.target===$("dlg-charte")) $("dlg-charte").close(); });
+$("mentions-close").addEventListener("click",()=>$("dlg-mentions").close());
+$("dlg-mentions").addEventListener("click",ev=>{ if(ev.target===$("dlg-mentions")) $("dlg-mentions").close(); });
 $("m-close").addEventListener("click",()=>$("dlg").close());
 $("dlg").addEventListener("click",ev=>{ if(ev.target===$("dlg")) $("dlg").close(); });
 
@@ -418,7 +514,8 @@ async function init(){
     return;
   }
   try{
-    const res=await fetch(CONFIG.SHEET_CSV_URL,{cache:"no-store"});
+    const ctl=new AbortController(); const to=setTimeout(()=>ctl.abort(),15000);
+    const res=await fetch(CONFIG.SHEET_CSV_URL,{cache:"no-store",signal:ctl.signal}); clearTimeout(to);
     if(!res.ok) throw new Error("HTTP "+res.status);
     const txt=await res.text();
     if(/^\s*<(!doctype|html)/i.test(txt)) throw new Error("html");
