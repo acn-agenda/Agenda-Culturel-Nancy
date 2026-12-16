@@ -1,5 +1,3 @@
-# Mentions légales
-
 *Dernière mise à jour : 16/12/2026*
 
 ## Éditeur du site
